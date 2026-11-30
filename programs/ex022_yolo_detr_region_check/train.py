@@ -13,6 +13,8 @@ ex018（YOLO11x と OWLv2 の比較）と同じ形式の比較画像を，YOLO11
   table_gt_status.csv（正解を「両方」「YOLO だけ」「DETR だけ」「両方が見逃し」に分けた集計，人物・人物以外・全体）
   table_detector.csv（検出器ごとのボックス数，再現率，正解に当たらないボックスの割合）
   fig_examples_detr_gain.png，fig_examples_yolo_gain.png（比較画像），fig_gt_status.png（集計の図）
+  fig_examples_detr_gain_gt.png，fig_examples_yolo_gain_gt.png（比較画像と同じ画像の正解の箱だけ，order_056）
+  table_examples_gt.csv（比較画像の画像ごとの正解の数とクラスの内訳，order_056）
 
 order_039：論文の検出器の比較の表のため，OWLv2 の物体らしさ（ボックス数 20，50．ex019 の検出結果と，ex021 の E3_detector が
 dev で決めた閾値）を加えた4つの検出器の表 table_detector_all.csv（ボックス数，再現率（全体，人物，人物以外），
@@ -372,6 +374,57 @@ def draw_examples(data, coco, image_ids, dets, records, mode, n=N_EXAMPLES):
     return chosen
 
 
+def gt_counts(gt_names):
+    """
+    1枚の画像の正解の数とクラスの内訳を数える（order_056）．
+
+    Args:
+        gt_names (list[str]): 正解のクラス名，長さ G．
+
+    Returns:
+        dict: "n_gt"（全体），"n_person"，"n_other"（人物以外），"classes"（"クラス名×数" を数の多い順に "，" で連結した文字列）．
+    """
+    counts = pd.Series(gt_names, dtype=object).value_counts()
+    n_person = int(counts.get("person", 0))
+    return {"n_gt": len(gt_names), "n_person": n_person, "n_other": len(gt_names) - n_person,
+            "classes": "，".join(f"{c}×{n}" for c, n in counts.items())}
+
+
+def draw_gt_examples(data, coco, chosen, mode):
+    """
+    比較画像と同じ画像に，正解（COCO の注釈）の箱だけをクラス名つきで描いて保存する（order_056）．
+    見出しに正解の数（全体，人物，人物以外）を書く．
+
+    Args:
+        data (module): ex017 の data．
+        coco (dict): COCO の注釈．
+        chosen (list[int]): draw_examples が選んだ画像 ID，長さ n．
+        mode (str): "detr_gain" または "yolo_gain"（ファイル名に使う）．
+
+    Returns:
+        list[dict]: 画像ごとの {"figure"，"image_id"，gt_counts の値}，長さ n．
+    """
+    rows = []
+    cols = 2
+    n_rows = (len(chosen) + cols - 1) // cols
+    fig, axes = plt.subplots(n_rows, cols, figsize=(12, 4.2 * n_rows))
+    for ax, image_id in zip(np.asarray(axes).reshape(-1), chosen):
+        image = data.load_image(coco, image_id)
+        gt_boxes, gt_names = data.gt_instances(coco, image_id)
+        c = gt_counts(gt_names)
+        ax.imshow(image)
+        ax.axis("off")
+        draw_boxes(ax, gt_boxes, "tab:green", lw=2.0, labels=list(gt_names))
+        ax.set_title(f"GT only  id={image_id}  (GT: {c['n_gt']}, person: {c['n_person']}, other: {c['n_other']})", fontsize=10)
+        rows.append({"figure": f"fig_examples_{mode}", "image_id": int(image_id), **c})
+    for ax in np.asarray(axes).reshape(-1)[len(chosen):]:
+        ax.axis("off")
+    fig.tight_layout()
+    fig.savefig(os.path.join(OUTPUT_DIR, f"fig_examples_{mode}_gt.png"), dpi=110)
+    plt.close(fig)
+    return rows
+
+
 def plot_status(table):
     """
     正解の内訳（両方，YOLO だけ，DETR だけ，両方が見逃し）を積み上げ棒グラフにする．
@@ -421,8 +474,14 @@ def main():
         table_all = detector_table_all(data, coco, image_ids)
         table_all.to_csv(os.path.join(OUTPUT_DIR, "table_detector_all.csv"), index=False)
         print(table_all.round(3).to_string(index=False))
+    gt_rows = []
     for mode in ("detr_gain", "yolo_gain"):
-        print(mode, draw_examples(data, coco, image_ids, dets, records, mode))
+        chosen = draw_examples(data, coco, image_ids, dets, records, mode)
+        print(mode, chosen)
+        gt_rows += draw_gt_examples(data, coco, chosen, mode)
+    gt_table = pd.DataFrame(gt_rows)
+    gt_table.to_csv(os.path.join(OUTPUT_DIR, "table_examples_gt.csv"), index=False)
+    print(gt_table.to_string(index=False))
     print(det_table.round(3).to_string(index=False))
     print(status.round(3).to_string(index=False))
 
