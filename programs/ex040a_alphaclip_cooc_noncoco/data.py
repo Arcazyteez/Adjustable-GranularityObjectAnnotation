@@ -1,0 +1,63 @@
+"""
+ex040a：Alpha-CLIP だけで，共起の補正を80種類以外の名前の箱に限るデータ（order_077）．
+
+- 箱，Alpha-CLIP ViT-B/16 の特徴，VG の共起の回数，正解：ex040 と同じ（ex040 の Context と load_instances を使う）
+- Alpha-CLIP の量（補正なし）：ex030 のキャッシュ，Alpha-CLIP ＋共起（全ての箱）：ex040 のキャッシュ
+他の実験の data，model，train は名前が衝突するため，別名として読み込む．
+"""
+import functools
+import importlib
+import os
+import sys
+
+
+EX_NAME = "ex040a_alphaclip_cooc_noncoco"
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+DATASET_DIR = os.path.join(PROJECT_ROOT, "datasets", EX_NAME)
+OUTPUT_DIR = os.path.join(PROJECT_ROOT, "outputs", EX_NAME)
+PROGRAM_DIRS = {"ex017": "ex017_coco_granular_annotation", "ex019": "ex019_coco_owl_alphaclip_wordnet",
+                "ex020": "ex020_coco_owl_alphaclip_granularity", "ex021": "ex021_coco_owl_rejection",
+                "ex023": "ex023_lvis_noncoco_naming", "ex026": "ex026_open_rejection_hybrid",
+                "ex027": "ex027_person_part_suppression", "ex028": "ex028_person_part_pipeline",
+                "ex029": "ex029_judge_score_combination", "ex030": "ex030_naming_accuracy",
+                "ex035": "ex035_sam_vlm_granularity", "ex039": "ex039_alphaclip_naming_causes", "ex040": "ex040_siglip_cooc_pipeline"}
+
+
+@functools.lru_cache(maxsize=None)
+def load_module(experiment):
+    """
+    他の実験の data，model，train モジュールを読み込む（一時的に sys.modules から外して読み込み，後で戻す）．
+
+    Args:
+        experiment (str): PROGRAM_DIRS のキー．
+
+    Returns:
+        tuple[module, module, module]: data，model，train．
+    """
+    names = ("data", "model", "train")
+    path = os.path.join(PROJECT_ROOT, "programs", PROGRAM_DIRS[experiment])
+    saved = {n: sys.modules.pop(n) for n in names if n in sys.modules}
+    sys.path.insert(0, path)
+    try:
+        modules = tuple(importlib.import_module(n) for n in names)
+    finally:
+        sys.path.remove(path)
+        for n in names:
+            sys.modules.pop(n, None)
+        sys.modules.update(saved)
+    return modules
+
+
+def load_instances(coco, splits):
+    """
+    COCO の物体の細かい正解と，80種類以外の物体の正解を読み込む．
+
+    Args:
+        coco (dict): ex019 の load_coco の戻り値．
+        splits (dict[str, list[int]]): 分割．
+
+    Returns:
+        tuple[dict, dict]: 分割 → fine_instances の戻り値，分割 → noncoco_instances の戻り値．
+    """
+    return load_module("ex035")[0].load_instances(coco, splits)
+

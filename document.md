@@ -19,6 +19,21 @@ flowchart LR
 
 検出（DETR）は画像ごとに1回だけ実行され，候補語彙集合を変えて繰り返すのは `VLM.score` のみである．
 
+### 今の提案（order_080 で採用．Qwen なし，モデルは Alpha-CLIP の1つ）
+
+```mermaid
+flowchart LR
+    X["画像"] --> O["OWLv2 の上位50個の箱"]
+    O --> A["Alpha-CLIP ViT-B/16<br/>WordNet + VG の語の木の確率<br/>（ex030 の採用）"]
+    A --> G{"補正前の細かい名前が<br/>80種類の枝の外？"}
+    G -->|"はい"| C["VG の共起で補正<br/>λ = 0.25（ex040a）"]
+    G -->|"いいえ"| N["名前の付け方<br/>式3〜5，τ = 0.1（order_092）"]
+    C --> N
+    N --> J["式6（open_max）<br/>θ は dev の open F"]
+```
+
+既定の τ は order_092 から 0.1（`programs/ex049_final_tau_eval/`，report_092）．過去の実験のプログラムの値（0.05）は再現のため変えていない．語彙は order_086 から rules 語彙（`programs/ex044a_vocab_simple_rules/`，COCO のクラス名と植物 → 果物・野菜の2つの規則で40語を直したもの．test で今までの語彙と有意差なし，report_085）．実装は `programs/ex040a_alphaclip_cooc_noncoco/`（`gated_fine_probs()`）と `programs/ex040d_adopted_coco80_eval/`（COCO F80 を含む評価）．test で前の提案（ex030）と比べ，COCO F80 +0.006，hF +0.018，80種類以外の名前も正しい 4.0% → 5.1%，COCO の F値 −0.007（report_080）．
+
 ## 2. ディレクトリとファイルの役割
 
 | パス | 役割 |
@@ -76,6 +91,26 @@ flowchart LR
 | `programs/ex035_sam_vlm_granularity/` | order_070：SAM（facebook/sam-vit-base）のマスクを使った視覚言語モデルの入力（bbox_mask，crop_mask），物の意味を優先する語義の対応付け（`first_object_sense()`．比較用に Alpha-CLIP で語義を選ぶ `SenseChooser`），τ による細かさの調整（`PathGranularity`：答えの語義からの道筋の上で枝の合計が τ 以上の最も近い語），式6 の必要性（none，adopted，sam）を評価する．train の `run_gt()`（E1，E2），`run_judges()`（E3），`run_final()`（E4）．テストは `tests/test_ex035_sam_vlm_granularity.py` |
 | `programs/ex036_noncoco_box_selection/` | order_071：80種類以外の物体の箱の選別の改善．OWLv2@50 の全ての箱について視覚言語モデル（`VLMScorer`）の名前，答えの確からしさ c，「箱の中が1つの物か」の yes の確率 y を求め，重複の除去のグループ（`dedup_groups()`：coco_label，alpha_fine，vlm）と式6 の物らしさ（`judge_score()`：base × y^a × c^b，gate）を dev で探す．train の `run_loss()`（E1），`run_search()`（E2），`run_test()`（E3）．テストは `tests/test_ex036_noncoco_box_selection.py` |
 | `programs/ex037_theta_stage_fix/` | order_072：θ の段階で80種類以外の物体の箱が捨てられる原因の分析と修正（ex036 の視覚言語モデルのキャッシュを使う）．80種類の名前の答えの対応付けの修正（`coco_answer_synset()`），箱の組ごとの物らしさ（`group_score()`），LVIS の数え方（`verifiable()`，`open_counts_both()`），COCO F80（train の `coco80_scores()`）．train の `run_diagnosis()`（E1），`run_search()`（E2，θ の基準 strict・keep・lvis・keep80），`run_test()`（E3）．テストは `tests/test_ex037_theta_stage_fix.py` |
+| `programs/ex038_alphaclip_box_selection/` | order_073：視覚言語モデルを使わない流れ（ex030 の採用した組み合わせ）での箱の選別の改善．重複の除去のグループ（`dedup_groups()`：coco_label，alpha_fine）と，80種類以外の名前の箱の物らしさ（`group_score()`）を dev で探し，θ を strict・keep・keep80 で選ぶ．train の `run_diagnosis()`（E1），`run_search()`（E2），`run_test()`（E3）．テストは `tests/test_ex038_alphaclip_box_selection.py` |
+| `programs/ex039_alphaclip_naming_causes/` | order_075：Alpha-CLIP の名前付けの精度が上がらない原因の分析（80種類以外の物体の正解の箱）．画像のモデル（`MODELS`：Alpha-CLIP B/16・L/14，CLIP B/16，SigLIP B/16・SO400M），語の文（`prompt_text()`），語彙の競合（枠の中の順位，VG の共起 `vg_cooccurrence()`・`cooc_prior()`・`reweight()`），モデルの組み合わせ（`ensemble()`）．train の `run_models()`（E1），`run_prompts()`（E2），`run_vocab()`（E3），`run_combo()`（E4）．テストは `tests/test_ex039_alphaclip_naming_causes.py` |
+| `programs/ex040_siglip_cooc_pipeline/` | order_076：SigLIP SO400M との組み合わせと VG の共起の補正を，Qwen を使わない全体の流れで評価（`METHODS`：alpha，alpha+cooc，siglip，siglip+cooc，alpha_siglip，alpha_siglip+cooc）．model の `context_classes()`（画像の中の COCO の物体），`fine_probs()`（方法ごとの細かい名前の確率）．train の `build_records()`，`judge()`（今の式6，dev の open F で θ），`timing()`．テストは `tests/test_ex040_siglip_cooc_pipeline.py` |
+| `programs/ex040a_alphaclip_cooc_noncoco/` | order_077：Alpha-CLIP だけで，共起の補正を補正前の細かい名前が80種類の枝の外の箱に限る（`LAMBDAS` = 0.25，0.5，1.0）．model の `gated_fine_probs()`，train の `image_quantities()`，`build_records()`（ex040 の `Context` と `judge()` を使う）．テストは `tests/test_ex040a_alphaclip_cooc_noncoco.py` |
+| `programs/ex040b_alphaclip_cooc_theta_keep/` | order_078：COCO の F値を下げない θ の選び方（`CRITERIA`：open，keep（幅 0.005），keep0（幅 0））を alpha と alpha+cooc_non（λ ごと）で比べる．model の `select_theta()`，train の `load_records()`，`evaluate()`（ex040a の箱ごとの量と dev の θ の探索結果を使う）．テストは `tests/test_ex040b_alphaclip_cooc_theta_keep.py` |
+| `programs/ex040c_alphaclip_cooc_theta_fine/` | order_079：θ の候補を細かくして（`N_THETAS` = 15，30，50）ex040b の選び方で選び直す（alpha，alpha+cooc_non の λ = 0.25，0.5）．model の `choose_by_dev()`（dev の open F で λ を選ぶ），train の `theta_curve()`（ex040b の `select_theta()`・`evaluate()` を使う）．テストは `tests/test_ex040c_alphaclip_cooc_theta_fine.py` |
+| `programs/ex040d_adopted_coco80_eval/` | order_080：採用した方法（alpha+cooc_non_l0.25）と前の提案（alpha）を COCO F80 を含めて評価する．model の `coco80_scores()`，train の `adopted_theta()`（ex040a の θ），`evaluate()`，`significance()`．テストは `tests/test_ex040d_adopted_coco80_eval.py` |
+| `programs/ex041_dedup_box_choice/` | order_081：今の提案の残した COCO の名前の箱の誤りの分類（E1，model の `classify_box()`）と，重複の除去の箱の選び方の比較（E2，model の `dedup_clusters()`，`dedup_boxes()`，`merged_box()`：score（今），largest，union，wbf，score_area）．train の `run_errors()`，`variant_records()`，`evaluate_variant()`．テストは `tests/test_ex041_dedup_box_choice.py` |
+| `programs/ex042_error_box_inspection/` | order_082：自動の評価で誤りとされた今の提案の箱（群 A：COCO の名前の背景，B：80種類以外の名前で正解なし，C：80種類以外の名前で名前の誤り）を選び，一覧の画像にして目で確かめる．model の `noncoco_group()`，`sample()`，`JUDGEMENTS`．train の `collect()`，`image_rows()`，`draw_sheets()`，`summarize()`，`plot_summary()`（`python train.py sheets` → 判定を `judgements.csv` に書く → `python train.py summary`）．テストは `tests/test_ex042_error_box_inspection.py` |
+| `programs/ex043_vocab_sense_fix/` | order_083：語の木の語義を直して今の提案を評価し直す．model の `fixed_sense()`（規則 coco，plant_food，lvis と除外 `VETO`），`remap_words()`．data の `build_fixed_tree()`（ex020 の build_tree と同じ作り方），`lvis_names()`．train の `Context`（直した木で語の文の特徴・偏りの補正・共起の表を作り直す），`build_records()`（ex040a の image_quantities），`evaluate()`，`significance()`．テストは `tests/test_ex043_vocab_sense_fix.py` |
+| `programs/ex044_vocab_auto_sense/` | order_084：語彙を手作業なしで直す試み．model の `candidate_senses()`（`main_only` で主な名前の意味だけ），`sense_prompts()`，`choose_senses()`（Alpha-CLIP の文の特徴で意味を選ぶ），`boxable()`（箱で囲める物か），`merge_words()`．data の `build_tree_from()`．train の `select_senses()`，`agreement()`（ex043 の判断との一致率），`build_auto_tree()`，`run_vocab()`（ex043 の Context・build_records・evaluate）．テストは `tests/test_ex044_vocab_auto_sense.py`．ex043 の data に `own_model()` を加え，他の実験から読み込んでも自分の model.py を読むようにした |
+| `programs/ex044a_vocab_simple_rules/` | order_085：rules 語彙（ex043 の coco と plant_food の規則だけ，40語）を今の提案で評価し，短い文（上位語を使ったテンプレート）での意味の選択の一致率を求める．model の `hypernym_name()`，`short_prompts()`，`mean_feature()`，`agrees()`．train の `rules_vocab()`，`short_choice()`，`short_agreement()`，`run_vocab()`，`significance()`．テストは `tests/test_ex044a_vocab_simple_rules.py` |
+| `programs/ex044b_greedy_descent/` | order_086：rules 語彙で，式4 を greedy（根から枝の合計が最も大きい子をたどる）に変えて評価する．model の `greedy_path()`，`greedy_name()`．train の `use_greedy()`（ex043 が読み込んだ ex040a の ex030 の model の name_with_frame_rule を差し替える），`greedy_records()`，`kept_names()`，`name_stats()`．テストは `tests/test_ex044b_greedy_descent.py`．結果：greedy は不採用 |
+| `programs/ex045_coarse_fine_consistency/` | order_087：80種類の名前（式5）の確からしさが κ 以上で，細かい名前（式4）がそのクラスの枝の外にある箱を，枝の中で選び直す．model の `in_branch()`，`branch_positions()`，`restricted_choice()`，`apply_consistency()`．train の `with_alternatives()`（ex043 が読み込んだ ex040a の ex030 の quantities_split を包み，選び直した名前 alt_* も記録する），`records_with_alternatives()`，`banana_names()`，`low_kappa_analysis()`（`python train.py low_kappa`）．テストは `tests/test_ex045_coarse_fine_consistency.py` |
+| `programs/ex046_threshold_reduction/` | order_088：今の提案の部品（P：person を下げる処理，eta，lam，E：式6 の指数，Theta：θ の数）を dev だけで後ろ向きに削減する．model の `COMPONENTS`，`state_name()`，`max_drop()`，`choose_removal()`．data の `load_file_module()`（依存の深い実験を丸ごと読み込むとメモリが足りないため，1ファイルだけ読み込む）．train の `with_alternatives()`，`image_quantities()`（部品を切り替えられる），`build_all_records()`（名前付けの部品の8通り），`check_full()`，`evaluate()`，`eliminate()`．テストは `tests/test_ex046_threshold_reduction.py` |
+| `programs/ex046a_reduction_check/` | order_089：ex046 の削減を dev と test を入れ替えた向きでも行い，許容幅 0.003 で両方の向きで外せた部品だけを外す（結果：外せる部品なし）．model の `removed_within()`，`adopted_removals()`．train の `swap()`，`significance()`（ex046 の build_all_records・eliminate・evaluate を使う）．テストは `tests/test_ex046a_reduction_check.py` |
+| `programs/ex047_tau_granularity/` | order_090：主張2の図．今の提案で τ を変え（`TAUS`），名前の細かさ（同じ箱での WordNet の深さ，答えなしの割合）と正しさ（hP，hR，hF）の関係と，1つの箱の名前の変化を示す．model の `wordnet_depth()`，`name_stats()`，`chain_score()`，`pick_example()`．train の `build_records()`（ex046 の image_quantities の TAU を差し替える），`kept_mask()`，`plot_curves()`，`plot_example()`．テストは `tests/test_ex047_tau_granularity.py` |
+| `programs/ex048_word_match_eval/` | order_091：文字の一致の評価（緩い評価）．出した語と文字が同じ WordNet の名詞の意味のどれかで正しければ正しいとし，名前の正解率を厳しい評価と比べる（今の語彙は ex047 の τ ごとのキャッシュ，比較に元の語彙 ex040a）．model の `word_senses()`，`lenient_status()`，`bootstrap_ci()`，`paired_diff_p()`．train の `kept_scores()`，`coco_rows()`，`noncoco_rows()`，`judge_rows()`，`check_strict()`（今までの評価との一致を確かめる）．テストは `tests/test_ex048_word_match_eval.py` |
+| `programs/ex049_final_tau_eval/` | order_092：既定の τ を 0.1 にした今の提案の最終の評価．ex047 のキャッシュで τ = 0.05 と 0.1 を全ての指標で比べ，対応のあるブートストラップで検定する．発表用の流れの図と比較の図も作る．model の `OLD_TAU`，`NEW_TAU`，`METRICS`，`PIPELINE`，`diff_rows()`．train の `evaluate_tau()`（θ が ex047 と同じことを確かめる），`significance()`，`plot_compare()`，`plot_pipeline()`．テストは `tests/test_ex049_final_tau_eval.py` |
+| `programs/ex049a_tau_breakdown_compare/` | order_093：slides_2026C の10枚目の τ ごとの内訳（ex020 の E1_gt）と，今の手法の同じ内訳（OWLv2 の全ての箱を正解の物体に対応付ける）の比較．model の `TAUS`，`PARTS`，`breakdown()`．train の `old_table()`，`new_statuses()`，`new_table()`，`plot_breakdown()`．テストは `tests/test_ex049a_tau_breakdown_compare.py` |
 | `programs/ex022b_yolo_detr_equal_threshold/train.py` | YOLO11x と DETR の検出を，同じ閾値（0.5〜0.9），同じ箱の数（dev で DETR の閾値を合わせる），既定値の3通りで比較する（order_049）．ex017 の保存済みの検出結果を数え直すのみ．`load_data()` → `conditions()`（`match_threshold()`）→ `run()`（`evaluate()`）→ `plot()`．出力は `outputs/ex022b_yolo_detr_equal_threshold/` |
 | `programs/ex004_open_vocab_qualitative/` | 論文4.6節・4.7節：COCO外の語を含む実画像（Wikimedia Commons）とCOCO画像の階層的アノテーションの定性結果 |
 | `tests/` | `pytest` によるテスト（評価指標，WordNet処理，YOLOとの比較の集計，ハイブリッド構成の切替規則と集計，停止規則，SigLIPの正規化関数とWordNetの同じ深さの語彙，COCO外の物体の候補の追加と再現率，候補の棄却と上から下への命名の停止・評価，進捗報告2026Bのアルゴリズムと評価指標，WordNetの絞り込みと停止とLVISによる評価，確率の上位語への集約） |
@@ -262,6 +297,28 @@ cd programs/ex035_sam_vlm_granularity && ../../.venv_pytorch/bin/python train.py
 cd programs/ex036_noncoco_box_selection && ../../.venv_pytorch/bin/python train.py  # order_071：80種類以外の物体の箱の選別（視覚言語モデルの量の計算に約4〜5時間．途中から再開できる）．ex030 のキャッシュが必要
 .venv_pytorch/bin/python programs/ex036_noncoco_box_selection/progress.py  # ex036 の実行中に，全体の進み具合を tqdm でリアルタイムに表示する（Ctrl+C で終わる）
 cd programs/ex037_theta_stage_fix && ../../.venv_pytorch/bin/python train.py  # order_072：θ の段階の分析と修正（約25分．θ の探索の表があれば選び直すだけ）．ex030 と ex036 のキャッシュが必要
+cd programs/ex038_alphaclip_box_selection && ../../.venv_pytorch/bin/python train.py  # order_073：Qwen を使わない箱の選別（約17分）．ex030 のキャッシュと ex037 のプログラムが必要
+cd programs/ex039_alphaclip_naming_causes && ../../.venv_pytorch/bin/python train.py  # order_075：名前付けの原因の分析（初回は CLIP・SigLIP の特徴と VG の共起の計算に約15分．以後はキャッシュを使う）．ex023・ex030・ex031 のキャッシュが必要
+cd programs/ex040_siglip_cooc_pipeline && ../../.venv_pytorch/bin/python train.py  # order_076：SigLIP と共起の全体の流れでの評価（初回は SigLIP の特徴の計算に約30分．途中から再開できる）．ex019・ex030・ex039 のキャッシュが必要
+cd programs/ex040a_alphaclip_cooc_noncoco && ../../.venv_pytorch/bin/python train.py  # order_077：共起の補正を80種類以外の名前の箱に限る（約10分）．ex030・ex040 のキャッシュが必要
+cd programs/ex040b_alphaclip_cooc_theta_keep && ../../.venv_pytorch/bin/python train.py  # order_078：COCO の F値を下げない θ の選び方（約5分）．ex030・ex040a のキャッシュと出力が必要
+cd programs/ex040c_alphaclip_cooc_theta_fine && ../../.venv_pytorch/bin/python train.py  # order_079：θ の候補を細かくする（初回約25分．θ の探索結果はキャッシュ）．ex030・ex040a のキャッシュと出力が必要
+cd programs/ex040d_adopted_coco80_eval && ../../.venv_pytorch/bin/python train.py  # order_080：採用した方法の COCO F80 での評価（約2分）．ex030・ex040a のキャッシュと出力が必要
+cd programs/ex041_dedup_box_choice && ../../.venv_pytorch/bin/python train.py  # order_081：誤りの分析と重複の除去の比較（約10分）．ex030・ex040a のキャッシュと出力が必要
+cd programs/ex042_error_box_inspection && ../../.venv_pytorch/bin/python train.py sheets   # order_082：箱を選び一覧の画像を作る（約3分）．判定は outputs/ex042_error_box_inspection/judgements.csv に書く
+cd programs/ex042_error_box_inspection && ../../.venv_pytorch/bin/python train.py summary  # 判定の割合と図
+cd programs/ex043_vocab_sense_fix && ../../.venv_pytorch/bin/python train.py  # order_083：語義を直した木で評価し直す（約20分）．ex019・ex030・ex040a のキャッシュと出力が必要
+cd programs/ex044_vocab_auto_sense && ../../.venv_pytorch/bin/python train.py  # order_084：手作業なしの語彙の評価（約40分）．ex030・ex040a・ex043 のキャッシュと出力が必要
+cd programs/ex044a_vocab_simple_rules && ../../.venv_pytorch/bin/python train.py  # order_085：rules 語彙と短い文の一致率（約25分）．ex030・ex040a・ex043・ex044 のキャッシュと出力が必要
+cd programs/ex044b_greedy_descent && ../../.venv_pytorch/bin/python train.py  # order_086：greedy の式4（約15分）．ex044a の rules のキャッシュと出力が必要
+cd programs/ex045_coarse_fine_consistency && ../../.venv_pytorch/bin/python train.py  # order_087：整合の評価（約30分）．ex044a の rules のキャッシュと出力が必要
+cd programs/ex045_coarse_fine_consistency && ../../.venv_pytorch/bin/python train.py low_kappa  # κ = 0.2，0.3 の検定とバナナの数
+cd programs/ex046_threshold_reduction && ../../.venv_pytorch/bin/python -u train.py  # order_088：後ろ向きの削減（約20分，メモリ約8GB）．ex044a の rules のキャッシュが必要
+cd programs/ex046a_reduction_check && ../../.venv_pytorch/bin/python -u train.py  # order_089：入れ替えと厳しい許容幅の確認（約30分）．ex046 の箱の量のキャッシュが必要
+cd programs/ex047_tau_granularity && ../../.venv_pytorch/bin/python -u train.py  # order_090：τ による細かさの図（約30分）．ex046 のキャッシュが必要
+cd programs/ex048_word_match_eval && ../../.venv_pytorch/bin/python -u train.py  # order_091：文字の一致の評価（約1分）．ex047 と ex040a のキャッシュが必要
+cd programs/ex049_final_tau_eval && ../../.venv_pytorch/bin/python -u train.py  # order_092：τ = 0.1 の最終の評価（約1分）．ex047 のキャッシュが必要
+cd programs/ex049a_tau_breakdown_compare && ../../.venv_pytorch/bin/python -u train.py  # order_093：前のスライドとの内訳の比較（約1分）．ex020 の結果と ex047 のキャッシュが必要
 PPTX_SKILL_SCRIPTS=<pptxスキルのscripts> .venv_pytorch/bin/python slides/build_slides_2026B.py  # 発表スライド．PDFは .ai/pptx-render で作成する
 PPTX_SKILL_SCRIPTS=<pptxスキルのscripts> .venv_pytorch/bin/python slides/build_slides_2026C.py  # paper_2026C の発表スライド．PDFは .ai/pptx-render で作成する
 .venv_pytorch/bin/jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.kernel_name=python3 visualize_result.ipynb  # venv_pytorch カーネルは別プロジェクトのPythonを指しているため python3 を指定する
@@ -321,6 +378,26 @@ PPTX_SKILL_SCRIPTS=<pptxスキルのscripts> .venv_pytorch/bin/python slides/bui
 | ex035_sam_vlm_granularity | `E1_gt`（入力 × 対応付け），`E2_tau`，`E3_judge`，`E4_pipeline` | なし（seedは `0`） | `E1_gt/summary.csv`・`paired_bootstrap_test.csv`・`rows_*_test.csv`，`E2_tau/summary.csv`・`selected.json`，`E3_judge/summary.csv`・`paired_bootstrap_test.csv`・`thetas.json`・`theta_search_sam_dev.csv`，`E4_pipeline/summary_test.csv`・`paired_bootstrap_test.csv`，`fig_tau.png`，`train.log`．答えと SAM の確信度のキャッシュは `datasets/ex035_sam_vlm_granularity/` |
 | ex036_noncoco_box_selection | `E1_loss`，`E2_judge/{条件}`，`E3_test` | なし（seedは `0`） | `E1_loss/summary.csv`，`E2_judge/{条件}/theta_search_dev.csv`・`selected.json`，`E2_judge/summary_dev.csv`・`selected.json`，`E3_test/summary.csv`・`paired_bootstrap_test.csv`，`fig_loss.png`，`train.log`．視覚言語モデルの量のキャッシュは `datasets/ex036_noncoco_box_selection/vlm_{dev,test}.pt` |
 | ex037_theta_stage_fix | `E1_diagnosis`，`E2_search/{条件}`，`E3_test` | なし（seedは `0`） | `E1_diagnosis/box_classes.csv`・`factor_auc.csv`・`fig_unverified_examples.png`（とその箱の表 `.csv`），`E2_search/{条件}/theta_search_dev.csv`・`selected.json`，`E2_search/summary_dev.csv`・`selected.json`，`E3_test/summary.csv`・`paired_bootstrap_test.csv`，`fig_diagnosis.png`，`fig_tradeoff.png`，`fig_summary.png`，`train.log` |
+| ex038_alphaclip_box_selection | `E1_diagnosis`，`E2_search/{条件}`，`E3_test` | なし（seedは `0`） | `E1_diagnosis/box_classes.csv`・`factor_auc.csv`，`E2_search/{条件}/theta_search_dev.csv`・`selected.json`，`E2_search/summary_dev.csv`・`selected.json`，`E3_test/summary.csv`・`paired_bootstrap_test.csv`・`vlm_reference_test.csv`，`fig_summary.png`，`train.log` |
+| ex039_alphaclip_naming_causes | 手法ごとの行（`summary.csv`） | なし（seedは `0`） | `summary.csv`，`E1_models_by_size_test.csv`，`E3_vocab.csv`，`bootstrap_test.csv`，`fig_summary.png`，`train.log`．CLIP・SigLIP の特徴，文の特徴，VG の共起の回数は `datasets/ex039_alphaclip_naming_causes/` にキャッシュ |
+| ex040_siglip_cooc_pipeline | `{方法}` | なし（seedは `0`） | `{方法}/theta_search_dev.csv`・`metrics_{dev,test}.json`，`summary.csv`，`paired_bootstrap_test.csv`，`timing.csv`，`fig_summary.png`，`train.log`．SigLIP の特徴と箱ごとの量は `datasets/ex040_siglip_cooc_pipeline/` にキャッシュ |
+| ex040a_alphaclip_cooc_noncoco | `{方法}` | なし（seedは `0`） | `{方法}/theta_search_dev.csv`・`metrics_{dev,test}.json`・`config.json`，`summary.csv`，`chosen.json`，`paired_bootstrap_test.csv`，`fig_summary.png`，`train.log`．箱ごとの量は `datasets/ex040a_alphaclip_cooc_noncoco/` にキャッシュ |
+| ex040b_alphaclip_cooc_theta_keep | `{方法}/{θ の選び方}` | なし（seedは `0`） | `{方法}/{θ の選び方}/metrics_{dev,test}.json`，`config.json`，`summary.csv`，`paired_bootstrap_test.csv`，`fig_summary.png`，`train.log` |
+| ex040c_alphaclip_cooc_theta_fine | `{方法}/n{N_THETA}/{θ の選び方}` | なし（seedは `0`） | `{方法}/n{N}/theta_search_dev.csv`（N = 30，50），`{方法}/n{N}/{選び方}/metrics_{dev,test}.json`，`config.json`，`summary.csv`，`dev_choice.csv`，`paired_bootstrap_test.csv`，`fig_summary.png`，`train.log` |
+| ex040d_adopted_coco80_eval | `{方法}` | なし（seedは `0`） | `{方法}/metrics_{dev,test}.json`（COCO F80 を含む），`summary.csv`，`paired_bootstrap_test.csv`，`fig_summary.png`，`train.log` |
+| ex041_dedup_box_choice | `E1_errors`，`E2_dedup/{条件}` | なし（seedは `0`） | `E1_errors/error_types.csv`，`E2_dedup/{条件}/theta_search_dev.csv`・`metrics_{dev,test}.json`，`E2_dedup/summary.csv`・`chosen.json`・`paired_bootstrap_test.csv`，`fig_summary.png`，`train.log` |
+| ex042_error_box_inspection | （群ごと） | なし（seedは `0`） | `candidates.csv`（群 A，B，C，T，O の全ての箱），`picked.csv`（選んだ100個），`sheets/sheet_{00..09}.png`（一覧の画像），`judgements.csv`（Claude の目の判定と理由），`summary.csv`，`fig_summary.png` |
+| ex043_vocab_sense_fix | `{old_alpha,old_adopted,fixed_alpha,fixed_adopted}` | なし（seedは `0`） | `{方法}/metrics_{dev,test}.json`，`fixed_*/theta_search_dev.csv`・`config.json`，`sense_changes.csv`（直した語の一覧），`summary.csv`，`paired_bootstrap_test.csv`，`fig_summary.png`，`train.log`．直した木・語の文の特徴・共起の表・箱ごとの量は `datasets/ex043_vocab_sense_fix/` |
+| ex044_vocab_auto_sense | `{original,manual,auto_sense_object,auto_main_object}` | なし（seedは `0`） | `sense_choice.csv`（語ごとの選んだ意味），`agreement_with_manual.csv`，`vocab_stats.json`，`{語彙}/metrics_{dev,test}.json`・`theta_search_dev.csv`，`summary.csv`，`paired_bootstrap_test.csv`，`fig_summary.png`，`train.log`．語彙ごとの木と箱ごとの量は `datasets/ex044_vocab_auto_sense/{語彙}/` |
+| ex044a_vocab_simple_rules | `{original,manual,rules}` | なし（seedは `0`） | `short_agreement.csv`（208語の短い文での選択と一致），`rules_changes.csv`，`vocab_stats.json`，`{語彙}/metrics_{dev,test}.json`・`theta_search_dev.csv`，`summary.csv`，`paired_bootstrap_test.csv`，`fig_summary.png`，`train.log` |
+| ex044b_greedy_descent | `{deepest,greedy}` | なし（seedは `0`） | `{式4}/metrics_{dev,test}.json`，`greedy/theta_search_dev.csv`，`name_stats_test.json`（名前の深さとバナナの名前），`summary.csv`，`paired_bootstrap_test.csv`，`fig_summary.png`，`train.log` |
+| ex045_coarse_fine_consistency | `{none,kappa_0.2,...,kappa_0.9}` | なし（seedは `0`） | `{条件}/metrics_{dev,test}.json`・`theta_search_dev.csv`，`summary.csv`，`chosen.json`，`paired_bootstrap_test.csv`（事前の基準で選んだ κ），`paired_bootstrap_test_low_kappa.csv`，`low_kappa.json`，`fig_summary.png`，`train.log`，`low_kappa.log` |
+| ex046_threshold_reduction | `{状態}`（例：`P+eta+lam+E+Theta`，`eta+lam+E`，`eta+lam+E+C`） | なし（seedは `0`） | `{状態}/theta_search_dev.csv`・`metrics_{dev,test}.json`，`elimination_dev.csv`（削減の過程），`summary.csv`，`paired_bootstrap_test.csv`，`final.json`，`fig_summary.png`，`train.log`，`mem.log`．部品の組ごとの箱の量は `datasets/ex046_threshold_reduction/` |
+| ex046a_reduction_check | `{dev_select,test_select}/{状態}` | なし（seedは `0`） | `{向き}/{状態}/theta_search_dev.csv`・`metrics_{dev,test}.json`，`elimination.csv`，`decision.json`，`summary.csv`，`paired_bootstrap.csv`，`train.log` |
+| ex047_tau_granularity | `tau_{τ}/{状態}` | なし（seedは `0`） | `tau_{τ}/.../theta_search_dev.csv`・`metrics_{dev,test}.json`，`summary.csv`，`granularity_fixed_boxes_test.csv`，`example.json`，`fig_tau.png`，`fig_example.png`，`train.log` |
+| ex048_word_match_eval | なし | なし（seedは `0`） | `summary.csv`，`strict_check.csv`，`objects_{語彙}_tau0.05_{dev,test}.csv`，`flipped_words_{語彙}_tau0.05_test.csv`，`config.json`，`fig_vocab_compare.png`，`fig_word_match.png`，`fig_flipped_words_{語彙}.png` |
+| ex049_final_tau_eval | `tau_{τ}/{状態}` | なし（seedは `0`） | `tau_{τ}/.../theta_search_dev.csv`・`metrics_{dev,test}.json`，`summary.csv`，`paired_bootstrap_test.csv`，`config.json`，`fig_tau_compare.png`，`fig_pipeline.png` |
+| ex049a_tau_breakdown_compare | なし | なし（seedは `0`） | `breakdown_before.csv`，`breakdown_now.csv`，`fig_breakdown_compare.png` |
 | ex004 | `CLIP-ViT-B32` | `{画像セット}_detr_threshold0.5_crop_pad` | `annotations.json`，画像ごとの図，`grid.png` |
 
 `visualize_result.ipynb` が生成する表（`table_*.csv`）と図（`fig_*.png`）は各実験ディレクトリの直下に保存される．
@@ -404,6 +481,27 @@ PPTX_SKILL_SCRIPTS=<pptxスキルのscripts> .venv_pytorch/bin/python slides/bui
 - `.orders/order_070.md`，`.reports/report_070.md`：SAM のマスクを使った視覚言語モデルの入力，物の意味を優先する語義の対応付け，τ による細かさの調整，式6 の必要性を評価した（ex035）
 - `.orders/order_071.md`，`.reports/report_071.md`：視覚言語モデルの名前を採用し，80種類以外の物体の箱の選別（重複の除去のグループと式6 の物らしさ）を改善した（ex036）
 - `.orders/order_072.md`，`.reports/report_072.md`：θ の段階で80種類以外の物体の箱が捨てられる原因を調べ（θ を選ぶ基準，80種類以外の箱の m_coco，80種類の名前の対応付け），修正した（ex037）
+- `.orders/order_073.md`，`.reports/report_073.md`：提案の本体を視覚言語モデルを使わない流れとし，その箱の選別を改善しようとした（ex038）．改善せず，この流れの損失は θ ではなく Alpha-CLIP の名前付けにあることが分かった
+- `.orders/order_074.md`：視覚言語モデルを使わない方針で，分析した問題点ごとの解決法をチャットで提案した（実験なし，レポートなし）
+- `.orders/order_075.md`，`.reports/report_075.md`：Alpha-CLIP の名前付けの原因の分析（ex039）．小さい物体，Alpha-CLIP の認識力，語彙の競合が原因で，語の文は原因でなかった．SigLIP SO400M との組み合わせと VG の共起の補正で，正解の箱の名前の正解率が19.8%から30.5%に上がった
+- `.orders/order_076.md`，`.reports/report_076.md`：SigLIP との組み合わせと共起の補正を全体の流れで評価した（ex040）．SigLIP だけは Alpha-CLIP より悪く，組み合わせは open F を上げたが計算は約14倍，共起の補正は COCO の物体の細かい名前（hF）を悪くした
+- `.orders/order_077.md`，`.reports/report_077.md`：Alpha-CLIP だけで共起の補正を80種類以外の名前の箱に限った（ex040a）．λ = 0.25 で hF が0.517から0.535に有意に上がり，80種類以外の物体の名前も正しい割合は4.0%から5.1%になったが，COCO の F値は0.007下がった（有意）
+- `.orders/order_078.md`，`.reports/report_078.md`：COCO の F値を下げない θ の選び方を試した（ex040b）．λ = 0.25 / keep0 は COCO の F値の低下が有意でなくなり80種類以外の名前も正しい割合 5.1% を残したが hF の改善は消えた．λ = 0.5 / keep は COCO の F値を保ち hF +0.019 だが80種類以外の物体が悪化した（dev では選ばれない）．3つを同時には満たせなかった
+- `.orders/order_079.md`，`.reports/report_079.md`：θ の候補を細かくした（ex040c）．3つを同時には満たせず，問題は候補の粗さではなくトレードオフそのもの．最もつり合いが良いのは λ = 0.25 / keep / 30（COCO F −0.005，hF +0.015，80種類以外の名前も正しい 4.9%）．候補を細かくすると dev への合わせすぎが起こる
+- `.orders/order_080.md`，`.reports/report_080.md`：ex040a の alpha+cooc_non_l0.25（θ は open，N_THETA = 15）を今の提案として採用し，COCO F80 でも評価した（ex040d）．COCO F80 +0.006（p 0.034），hF +0.018，COCO の名前の箱が 5.5 → 6.2 個/枚に増え，補正で COCO の物体の箱が正しい枝に戻ることを確かめた
+- `.orders/order_081.md`，`.reports/report_081.md`：今の提案の誤りの分析と重複の除去の比較（ex041）．重複はほぼ無く（0.02個/枚），主な誤りは背景．今の方法は実際には大きい箱を残す方法で，largest・union は同じ，wbf は悪化，大きい箱を優先（score_area）は COCO F を上げたが hF と80種類以外の物体を悪くしたため，今の方法のままとした
+- `.orders/order_082.md`，`.reports/report_082.md`：自動の評価で誤りとされた箱100個を目で確かめた（ex042）．80種類以外の名前の箱の正しさは自動の評価の13%に対し，注釈が無いだけを含めて約27%，近い名前も含めて約53%．再現率の低さは箱が残らないことが原因．語の木で banana がバナナの木，kiwi がキウイのつるの語義になっている不具合を見つけた
+- `.orders/order_083.md`，`.reports/report_083.md`：語の木の語義を184語直して評価し直した（ex043）．今の提案で COCO F80 +0.006（p 0.026），80種類以外の名前も正しい 5.1% → 5.4%，hF −0.009（有意でない）．バナナの箱が banana peel になる問題が新たに見つかった（偏りの補正との相互作用と推定）
+- `.orders/order_084.md`，`.reports/report_084.md`：語彙を手作業なしで直す試み（ex044）．Alpha-CLIP の文の特徴で意味を選ぶ方法は Claude の判断との一致が42〜47%で，全体の精度が有意に下がったため採用しない．次は簡単な規則（coco，plant_food）だけで直す案
+- `.orders/order_085.md`，`.reports/report_085.md`：規則2つ（coco，plant_food）だけの rules 語彙は，どの指標でも original，manual と有意な差が無く，hF 0.535 を保った（ex044a）．短い文での意味の選択は一致率52%で採用しない．rules 語彙の採用を勧める
+- `.orders/order_086.md`，`.reports/report_086.md`：rules 語彙を今の提案の語彙として採用した．banana が banana peel になる原因は式4（τ 以上の最も深い所を選ぶ）であった（偏りの補正という推定は誤り）．greedy の式4 はバナナを一部しか直さず hF −0.076 と悪化したため不採用（ex044b）
+- `.orders/order_087.md`，`.reports/report_087.md`：80種類の名前と細かい名前の整合を取った（ex045）．事前の基準（dev の open F）では κ = 0.7（変化なし）．κ = 0.2 では test の hF +0.061，COCO F80 +0.019（有意），COCO F −0.003，open F −0.002．バナナは一部（36/121）だけ直った．採用の基準はユーザーの判断待ち
+- `.orders/order_088.md`，`.reports/report_088.md`：後ろ向きの削減で person を下げる処理（4つの値）と θ の2つ目を外せた（ex046）．test で COCO F，COCO F80，open F は差なし，hF −0.011（有意）．整合を κ = τ で加えると hF +0.078 だが80種類以外の名前も正しい割合が 5.3% → 2.6%
+- `.orders/order_089.md`，`.reports/report_089.md`：dev と test を入れ替え，許容幅 0.003 で確かめた（ex046a）．両方の向きで外せた部品は無く，今の提案（全ての部品）のままとした．person を下げる処理の効果は dev 0.001，test 0.006 と分割で違った
+- `.orders/order_090.md`，`.reports/report_090.md`：主張2の図（ex047）．τ を下げると名前の WordNet の深さが 6.6 → 9.1 と単調に深くなり，hP は 0.90 → 0.42 と単調に下がる．hF は τ = 0.1 で最大（test 0.569）．例：person → baseball player → fielder → infielder → catcher
+- `.orders/order_091.md`，`.reports/report_091.md`：文字の一致の評価（ex048）．緩い評価で正しくなるのは 0.2〜0.3 ポイント（今の語彙の COCO の物体は0個）で，語義の取り違えは名前の正解率にはほとんど効かない．mouse・banana の語義の誤りは木の構造（COCO の枝か）を通して箱の判定と COCO F80 に効いていた．主張3は目での確認（ex042）を根拠とする
+- `.orders/order_092.md`，`.reports/report_092.md`：研究のまとめと問題点の整理（ゼミ発表用）．既定の τ を 0.1 にした（ex049）．test で COCO F +0.019，COCO F80 +0.027，hF +0.034（いずれも有意），80種類以外の名前も正しい割合 5.3% → 4.5%．主張1〜3と，結果・評価・手法・進め方の問題点を表にまとめた
+- `.orders/order_093.md`，`.reports/report_093.md`：slides_2026C の τ ごとの内訳と今の手法の比較（ex049a）と，その後に追加・変更したものの一覧．τ = 0.1 で間違い 35.2% → 19.1%，粗いが正しい 44.7% → 61.3%，hF 0.565 → 0.653．細かくて正しい名前は約15%のまま
 ### 質疑応答の整理のビルド
 
 ```bash
